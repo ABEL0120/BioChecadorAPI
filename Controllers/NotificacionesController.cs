@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
 using BioChecadorAPI.DTOs;
 using BioChecadorAPI.Services;
 using BioChecadorAPI.Repositories;
@@ -12,15 +12,18 @@ namespace BioChecadorAPI.Controllers
         private readonly IPushSubscriptionStore _subStore;
         private readonly IChecadorService _checadorService;
         private readonly IAmnRepository _amnRepo;
+        private readonly IServidorContextAccessor _servidorContext;
 
         public NotificacionesController(
             IPushSubscriptionStore subStore,
             IChecadorService checadorService,
-            IAmnRepository amnRepo)
+            IAmnRepository amnRepo,
+            IServidorContextAccessor servidorContext)
         {
             _subStore = subStore;
             _checadorService = checadorService;
             _amnRepo = amnRepo;
+            _servidorContext = servidorContext;
         }
 
         [HttpGet("estado")]
@@ -32,10 +35,16 @@ namespace BioChecadorAPI.Controllers
             }
             var rfcNorm = rfc.Trim().ToUpperInvariant();
             var dispNorm = (dispositivo ?? string.Empty).Trim();
+            var serverId = _servidorContext.ServerId;
             var todas = _subStore.ObtenerTodas();
-            var empJson = todas.FirstOrDefault(e => e.Rfc.Trim().ToUpperInvariant() == rfcNorm);
-            var dispJson = empJson?.Dispositivos?.FirstOrDefault(d => 
-                (string.IsNullOrWhiteSpace(dispNorm) || string.Equals(d.Dispositivo.Trim(), dispNorm, StringComparison.OrdinalIgnoreCase)) && 
+            var empJson = todas.FirstOrDefault(e =>
+                              e.Rfc.Trim().ToUpperInvariant() == rfcNorm &&
+                              string.Equals((e.ServerId ?? string.Empty).Trim(), serverId, StringComparison.OrdinalIgnoreCase))
+                          ?? todas.FirstOrDefault(e =>
+                              e.Rfc.Trim().ToUpperInvariant() == rfcNorm &&
+                              string.IsNullOrWhiteSpace(e.ServerId));
+            var dispJson = empJson?.Dispositivos?.FirstOrDefault(d =>
+                (string.IsNullOrWhiteSpace(dispNorm) || string.Equals(d.Dispositivo.Trim(), dispNorm, StringComparison.OrdinalIgnoreCase)) &&
                 !string.IsNullOrWhiteSpace(d.PushSubscription)
             );
             bool existeEnJson = dispJson != null;
@@ -50,7 +59,7 @@ namespace BioChecadorAPI.Controllers
             {
                 if (existeEnJson)
                 {
-                    await _subStore.EliminarDispositivoAsync(rfcNorm, dispNorm);
+                    await _subStore.EliminarDispositivoAsync(rfcNorm, dispNorm, serverId);
                 }
                 if (existeEnBd)
                 {
@@ -90,7 +99,8 @@ namespace BioChecadorAPI.Controllers
                 dias,
                 dispNombre,
                 dto.SubscriptionJson,
-                ultimoMov
+                ultimoMov,
+                _servidorContext.ServerId
             );
 
             await _amnRepo.GuardarSuscripcionPushAsync(
@@ -113,7 +123,7 @@ namespace BioChecadorAPI.Controllers
             var rfcLimpio = dto.Rfc.Trim().ToUpperInvariant();
             var dispNombre = dto.Dispositivo ?? "Dispositivo";
 
-            await _subStore.EliminarDispositivoAsync(rfcLimpio, dispNombre);
+            await _subStore.EliminarDispositivoAsync(rfcLimpio, dispNombre, _servidorContext.ServerId);
 
             await _amnRepo.EliminarSuscripcionPushAsync(
                 rfcLimpio,
@@ -130,7 +140,12 @@ namespace BioChecadorAPI.Controllers
             if (string.IsNullOrWhiteSpace(subJson) && !string.IsNullOrWhiteSpace(dto.Rfc))
             {
                 var rfcNorm = dto.Rfc.Trim().ToUpperInvariant();
-                var emp = _subStore.ObtenerTodas().FirstOrDefault(e => e.Rfc == rfcNorm);
+                var serverId = _servidorContext.ServerId;
+                var todas = _subStore.ObtenerTodas();
+                var emp = todas.FirstOrDefault(e =>
+                              e.Rfc == rfcNorm &&
+                              string.Equals((e.ServerId ?? string.Empty).Trim(), serverId, StringComparison.OrdinalIgnoreCase))
+                          ?? todas.FirstOrDefault(e => e.Rfc == rfcNorm && string.IsNullOrWhiteSpace(e.ServerId));
                 var disp = emp?.Dispositivos?.FirstOrDefault(d => string.IsNullOrWhiteSpace(dto.Dispositivo) || string.Equals(d.Dispositivo, dto.Dispositivo, StringComparison.OrdinalIgnoreCase));
                 subJson = disp?.PushSubscription;
             }

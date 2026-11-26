@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Globalization;
 using BioChecadorAPI.Services;
 using BioChecadorAPI.DTOs;
@@ -8,6 +8,7 @@ namespace BioChecadorAPI.BackgroundTasks
 {
     public class AlertaEnvioItem
     {
+        public string ServerId { get; set; } = "principal";
         public string Rfc { get; set; } = string.Empty;
         public string Titulo { get; set; } = string.Empty;
         public string Cuerpo { get; set; } = string.Empty;
@@ -19,6 +20,7 @@ namespace BioChecadorAPI.BackgroundTasks
     {
         private readonly IServiceProvider _serviceProvider;
         private readonly IPushSubscriptionStore _subStore;
+        private readonly IServidorConfigStore _servidorStore;
         private readonly ILogger<RecordatoriosTurnoWorker> _logger;
         private readonly ConcurrentDictionary<string, HashSet<int>> _etapasEnviadasHoy = new();
         private DateTime _fechaUltimaLimpieza = DateTime.Today;
@@ -26,10 +28,12 @@ namespace BioChecadorAPI.BackgroundTasks
         public RecordatoriosTurnoWorker(
             IServiceProvider serviceProvider,
             IPushSubscriptionStore subStore,
+            IServidorConfigStore servidorStore,
             ILogger<RecordatoriosTurnoWorker> logger)
         {
             _serviceProvider = serviceProvider;
             _subStore = subStore;
+            _servidorStore = servidorStore;
             _logger = logger;
         }
 
@@ -40,10 +44,7 @@ namespace BioChecadorAPI.BackgroundTasks
             // Sincronizar suscripciones persistidas en Base de Datos SQL (AMN_Biometria)
             try
             {
-                using var initScope = _serviceProvider.CreateScope();
-                var amnRepo = initScope.ServiceProvider.GetRequiredService<IAmnRepository>();
-                var checadorService = initScope.ServiceProvider.GetRequiredService<IChecadorService>();
-                await _subStore.SincronizarDesdeBDAsync(amnRepo, checadorService);
+                await _subStore.SincronizarDesdeBDAsync(_serviceProvider, _servidorStore);
                 _logger.LogInformation("Sincronización inicial de suscripciones push completada con éxito.");
             }
             catch (Exception ex)
@@ -101,10 +102,7 @@ namespace BioChecadorAPI.BackgroundTasks
         {
             try
             {
-                using var syncScope = _serviceProvider.CreateScope();
-                var amnRepo = syncScope.ServiceProvider.GetRequiredService<IAmnRepository>();
-                var checadorService = syncScope.ServiceProvider.GetRequiredService<IChecadorService>();
-                await _subStore.SincronizarDesdeBDAsync(amnRepo, checadorService);
+                await _subStore.SincronizarDesdeBDAsync(_serviceProvider, _servidorStore);
             }
             catch (Exception exSync)
             {
@@ -117,14 +115,22 @@ namespace BioChecadorAPI.BackgroundTasks
             var hoyStr = hoy.ToString("yyyy-MM-dd");
             var ahora = DateTime.Now.TimeOfDay;
             var diaHoyNombre = Normalizar(hoy.ToString("dddd", new CultureInfo("es-MX")));
+            var principalId = _servidorStore.ObtenerPrincipalId();
+            var activoId = _servidorStore.ObtenerActivoId();
 
             var alertasAEnviar = new List<AlertaEnvioItem>();
 
-            using (var checkScope = _serviceProvider.CreateScope())
+            foreach (var grupo in empleados
+                .Where(e => string.Equals(string.IsNullOrWhiteSpace(e.ServerId) ? principalId : e.ServerId.Trim(), activoId, StringComparison.OrdinalIgnoreCase))
+                .GroupBy(_ => activoId, StringComparer.OrdinalIgnoreCase))
             {
+                var serverId = grupo.Key;
+                using var checkScope = _serviceProvider.CreateScope();
+                var srvCtx = checkScope.ServiceProvider.GetRequiredService<IServidorContextAccessor>();
+                srvCtx.EstablecerServidorActual(serverId);
                 var amnRepo = checkScope.ServiceProvider.GetRequiredService<IAmnRepository>();
 
-                foreach (var emp in empleados)
+                foreach (var emp in grupo)
                 {
                     if (emp.Dispositivos == null || emp.Dispositivos.Count == 0) continue;
 
@@ -195,33 +201,13 @@ namespace BioChecadorAPI.BackgroundTasks
                     }
                     else
                     {
+                        // Si no ha checado entrada en el día, únicamente recordar ENTRADA (no comida/salida)
                         if (EstaPendienteOProximo(diaConfig.Entrada, ahora))
                         {
                             proximoTipo = "ENTRADA";
                             horaEventoStr = diaConfig.Entrada;
                             titulo = "Recordatorio de Entrada";
                             mensaje = "Tu turno de trabajo inicia";
-                        }
-                        else if (!string.IsNullOrWhiteSpace(diaConfig.SalidaComida) && EstaPendienteOProximo(diaConfig.SalidaComida, ahora))
-                        {
-                            proximoTipo = "SALIDA_COMIDA";
-                            horaEventoStr = diaConfig.SalidaComida;
-                            titulo = "Recordatorio de Comida";
-                            mensaje = "Tu hora de comida inicia";
-                        }
-                        else if (!string.IsNullOrWhiteSpace(diaConfig.RegresoComida) && EstaPendienteOProximo(diaConfig.RegresoComida, ahora))
-                        {
-                            proximoTipo = "ENTRADA_COMIDA";
-                            horaEventoStr = diaConfig.RegresoComida;
-                            titulo = "Recordatorio de Fin de Comida";
-                            mensaje = "Tu tiempo de comida termina";
-                        }
-                        else if (EstaPendienteOProximo(diaConfig.Salida, ahora))
-                        {
-                            proximoTipo = "SALIDA";
-                            horaEventoStr = diaConfig.Salida;
-                            titulo = "Recordatorio de Fin de Turno";
-                            mensaje = "Tu turno finaliza";
                         }
                     }
 
@@ -243,7 +229,7 @@ namespace BioChecadorAPI.BackgroundTasks
 
                     if (!etapaActual.HasValue) continue;
 
-                    var claveAlerta = $"{hoy:yyyyMMdd}_{emp.Rfc}_{proximoTipo}";
+                    var claveAlerta = $"{hoy:yyyyMMdd}_{serverId}_{emp.Rfc}_{proximoTipo}";
 
                     var etapas = _etapasEnviadasHoy.GetOrAdd(claveAlerta, _ => new HashSet<int>());
                     lock (etapas)
@@ -259,6 +245,7 @@ namespace BioChecadorAPI.BackgroundTasks
 
                     alertasAEnviar.Add(new AlertaEnvioItem
                     {
+                        ServerId = serverId,
                         Rfc = emp.Rfc,
                         Titulo = titulo,
                         Cuerpo = cuerpo,
@@ -272,8 +259,7 @@ namespace BioChecadorAPI.BackgroundTasks
 
             using var sendScope = _serviceProvider.CreateScope();
             var pushService = sendScope.ServiceProvider.GetRequiredService<IPushNotificationService>();
-            var amnRepoRem = sendScope.ServiceProvider.GetRequiredService<IAmnRepository>();
-            var dispositivosExpirados = new ConcurrentBag<(string Rfc, string Dispositivo)>();
+            var dispositivosExpirados = new ConcurrentBag<(string ServerId, string Rfc, string Dispositivo)>();
 
             await Parallel.ForEachAsync(alertasAEnviar, new ParallelOptions
             {
@@ -300,7 +286,7 @@ namespace BioChecadorAPI.BackgroundTasks
 
                         if (res == PushEnvioResultado.SuscripcionExpirada)
                         {
-                            dispositivosExpirados.Add((alerta.Rfc, disp.Dispositivo));
+                            dispositivosExpirados.Add((alerta.ServerId, alerta.Rfc, disp.Dispositivo));
                         }
                     }
                     catch (Exception ex)
@@ -313,11 +299,19 @@ namespace BioChecadorAPI.BackgroundTasks
             // ÚNICAMENTE se eliminan dispositivos si el servidor push (FCM) confirmó 410 Gone / 404 NotFound
             if (!dispositivosExpirados.IsEmpty)
             {
-                foreach (var (rfc, disp) in dispositivosExpirados)
+                foreach (var grupoExp in dispositivosExpirados.GroupBy(x => x.ServerId, StringComparer.OrdinalIgnoreCase))
                 {
-                    _logger.LogInformation("Eliminando dispositivo expirado/inválido: RFC {Rfc} - {Dispositivo}", rfc, disp);
-                    await _subStore.EliminarDispositivoAsync(rfc, disp);
-                    await amnRepoRem.EliminarSuscripcionPushAsync(rfc, disp);
+                    using var remScope = _serviceProvider.CreateScope();
+                    var srvCtx = remScope.ServiceProvider.GetRequiredService<IServidorContextAccessor>();
+                    srvCtx.EstablecerServidorActual(grupoExp.Key);
+                    var amnRepoRem = remScope.ServiceProvider.GetRequiredService<IAmnRepository>();
+
+                    foreach (var (srvId, rfc, disp) in grupoExp)
+                    {
+                        _logger.LogInformation("Eliminando dispositivo expirado/inválido: RFC {Rfc} ({ServerId}) - {Dispositivo}", rfc, srvId, disp);
+                        await _subStore.EliminarDispositivoAsync(rfc, disp, srvId);
+                        await amnRepoRem.EliminarSuscripcionPushAsync(rfc, disp);
+                    }
                 }
             }
         }

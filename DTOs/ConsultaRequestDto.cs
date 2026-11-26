@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using System.Runtime.CompilerServices;
 
 namespace BioChecadorAPI.DTOs
@@ -102,6 +102,7 @@ namespace BioChecadorAPI.DTOs
         public bool TieneSalidaHoy { get; set; }
         public bool TieneSuscripcionPush { get; set; }
         public bool TieneBiometria { get; set; }
+        public string? CredentialId { get; set; }
         public string Mensaje { get; set; } = string.Empty;
         public string Rfc { get; set; } = string.Empty;
         public string Nombre { get; set; } = string.Empty;
@@ -119,6 +120,8 @@ namespace BioChecadorAPI.DTOs
         public int MaximoVacaciones { get; set; }
         public string RfcCompañia { get; set; } = string.Empty;
         public TurnoDetalleDto? Horario { get; set; }
+        public string? ServidorNombre { get; set; }
+        public string? ServidorHost { get; set; }
     }
 
     public class HistoricoAMNDto

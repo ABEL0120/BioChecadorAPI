@@ -1,4 +1,5 @@
-﻿using System.Data;
+using System.Data;
+using BioChecadorAPI.Services;
 using Microsoft.Data.SqlClient;
 
 namespace BioChecadorAPI.Data
@@ -10,17 +11,16 @@ namespace BioChecadorAPI.Data
 
     public class DbConnectionData : IDbConnectionData
     {
-        private readonly string _connectionString;
+        private readonly IServidorContextAccessor _servidorContext;
 
-        public DbConnectionData(IConfiguration configuration)
+        public DbConnectionData(IServidorContextAccessor servidorContext)
         {
-            _connectionString = configuration.GetConnectionString("SqlServer")
-                ?? throw new InvalidOperationException("Cadena de conexión 'SqlServer' no configurada.");
+            _servidorContext = servidorContext;
         }
 
         public IDbConnection CreateConnection()
         {
-            return new SqlConnection(_connectionString);
+            return new SqlConnection(_servidorContext.ObtenerConnectionString());
         }
     }
 }

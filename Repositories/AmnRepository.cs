@@ -47,7 +47,7 @@ namespace BioChecadorAPI.Repositories
         {
             using var conn = (SqlConnection)_connectionFactory.CreateConnection();
             const string query = @"SELECT ISNULL(a.M105, '') AS RFC, ISNULL(a.M104, '') AS Nombre, ISNULL(a.Compañia, 0) AS NumeroCompania, ISNULL(c.Razon_Social, '') AS RazonSocial, ISNULL(c.Adicional, '') AS Adicional, ISNULL(c.Latitud, 0) AS LatitudEmpresa, ISNULL(c.Longitud, 0) AS LongitudEmpresa, ISNULL(c.Radio_Tolerancia_Metros, 150) AS RadioToleranciaMetros, ISNULL(c.Inicio_Nomina, '') AS InicioNomina,
-            CASE WHEN EXISTS (SELECT 1 FROM AMN_Biometria b WHERE b.RFC = a.M105 AND b.Dispositivo_Nombre = @dispositivo AND b.Baja = '') THEN 1 ELSE 0 END AS TieneBiometria, ISNULL(a.Trabajo_Remoto, '') AS TrabajoRemoto, ISNULL(a.M103, '') AS NumeroEmpleado, ISNULL(a.Correo, '') AS Correo, ISNULL(a.Jefe_Inmediato, '') AS Jefe_Inmediato, ISNULL(c.Dias_Minimo_Vacaciones,'') AS Dias_Minimo_Vacaciones, ISNULL(c.Minimo_Vacaciones,'') AS Minimo_Vacaciones, ISNULL(c.Maximo_Vacaciones,'') AS Maximo_Vacaciones, ISNULL(c.RFC, '') AS RFC_Compania,
+            ISNULL((SELECT TOP 1 b.Credential_Id FROM AMN_Biometria b WHERE b.RFC = a.M105 AND b.Dispositivo_Nombre = @dispositivo AND b.Baja = '' ORDER BY b.Numero DESC), '') AS CredentialId, ISNULL(a.Trabajo_Remoto, '') AS TrabajoRemoto, ISNULL(a.M103, '') AS NumeroEmpleado, ISNULL(a.Correo, '') AS Correo, ISNULL(a.Jefe_Inmediato, '') AS Jefe_Inmediato, ISNULL(c.Dias_Minimo_Vacaciones,'') AS Dias_Minimo_Vacaciones, ISNULL(c.Minimo_Vacaciones,'') AS Minimo_Vacaciones, ISNULL(c.Maximo_Vacaciones,'') AS Maximo_Vacaciones, ISNULL(c.RFC, '') AS RFC_Compania,
             t.D147 AS TurnoDescripcion, t.T102 AS TurnoPatron, t.*
             FROM AMN a LEFT JOIN Compañias c ON a.Compañia = c.Numero_Compañia LEFT JOIN Turnos t ON a.Compañia = t.Compañia AND a.M147 = t.M147
             WHERE a.M105 = @rfc AND a.M130 = ''";
@@ -64,6 +64,7 @@ namespace BioChecadorAPI.Repositories
             decimal longitudEmpresa;
             int radioToleranciaMetros;
             string inicioNomina;
+            string credentialId;
             bool tieneBiometria;
             string trabajoRemoto;
             int numeroEmpleado;
@@ -91,7 +92,8 @@ namespace BioChecadorAPI.Repositories
                 longitudEmpresa = reader.GetDecimal(6);
                 radioToleranciaMetros = reader.GetInt32(7);
                 inicioNomina = reader.GetString(8).Trim();
-                tieneBiometria = reader.GetInt32(9) == 1;
+                credentialId = reader.GetString(9).Trim();
+                tieneBiometria = !string.IsNullOrWhiteSpace(credentialId);
                 trabajoRemoto = reader.GetString(10).Trim();
                 numeroEmpleado = ParsearEntero(reader[11]);
                 correoEmpleado = reader.GetString(12).Trim();
@@ -125,6 +127,7 @@ namespace BioChecadorAPI.Repositories
                 UltimoMovimientoHoy = ultimoMov,
                 TieneSalidaHoy = tieneSalidaHoy,
                 TieneBiometria = tieneBiometria,
+                CredentialId = string.IsNullOrWhiteSpace(credentialId) ? null : credentialId,
                 Rfc = rfcEncontrado,
                 Nombre = nombre,
                 NumeroCompania = numeroCompania,
@@ -170,14 +173,39 @@ namespace BioChecadorAPI.Repositories
 
         public async Task<bool> ValidarCredencialBiometricaAsync(string rfc, string credentialId)
         {
-            using var conn = (SqlConnection)_connectionFactory.CreateConnection();
+            if (string.IsNullOrWhiteSpace(credentialId))
+            {
+                return false;
+            }
+
+            var limpio = credentialId.Trim();
+            var variantes = new HashSet<string>(StringComparer.Ordinal) { limpio };
+            try
+            {
+                string normalizado = limpio.Replace('-', '+').Replace('_', '/');
+                switch (normalizado.Length % 4)
+                {
+                    case 2: normalizado += "=="; break;
+                    case 3: normalizado += "="; break;
+                }
+                var bytes = Convert.FromBase64String(normalizado);
+                var base64 = Convert.ToBase64String(bytes);
+                var base64Url = base64.TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                variantes.Add(base64);
+                variantes.Add(base64Url);
+            }
+            catch
+            {
+            }
+
+            using var conn = _connectionFactory.CreateConnection();
             const string query = @"SELECT COUNT(1) FROM AMN_Biometria 
-            WHERE RFC = @rfc AND Credential_Id = @credentialId AND Baja = ''";
-            using var cmd = new SqlCommand(query, conn);
-            cmd.Parameters.Add("@rfc", SqlDbType.VarChar, 13).Value = rfc;
-            cmd.Parameters.Add("@credentialId", SqlDbType.VarChar, 500).Value = credentialId;
-            await conn.OpenAsync();
-            var count = (int?)await cmd.ExecuteScalarAsync() ?? 0;
+            WHERE RFC = @Rfc AND Credential_Id IN @Variantes AND Baja = ''";
+            var count = await conn.ExecuteScalarAsync<int>(query, new
+            {
+                Rfc = rfc,
+                Variantes = variantes.ToArray()
+            });
             return count > 0;
         }
 
@@ -321,8 +349,6 @@ namespace BioChecadorAPI.Repositories
             var rows = await cmd.ExecuteNonQueryAsync();
             return rows > 0;
         }
-
-
 
         public async Task<List<(string Rfc, string Dispositivo, string SubscriptionJson)>> ObtenerSuscripcionesPushActivasAsync()
         {

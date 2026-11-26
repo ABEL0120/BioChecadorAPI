@@ -1,4 +1,4 @@
-﻿using BioChecadorAPI.DTOs;
+using BioChecadorAPI.DTOs;
 using System.Data;
 
 namespace BioChecadorAPI.Helpers
@@ -88,10 +88,25 @@ namespace BioChecadorAPI.Helpers
         {
             if (valor == null || valor == DBNull.Value) return null;
 
+            if (valor is TimeSpan tsDirect)
+            {
+                return tsDirect == TimeSpan.Zero ? null : $"{tsDirect.Hours:D2}:{tsDirect.Minutes:D2}";
+            }
+
+            if (valor is DateTime dtDirect)
+            {
+                return dtDirect.TimeOfDay == TimeSpan.Zero ? null : $"{dtDirect.Hour:D2}:{dtDirect.Minute:D2}";
+            }
+
             string horaStr = valor.ToString()?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(horaStr) || horaStr == "0" || horaStr == "0000" || horaStr == "0 00")
+            if (string.IsNullOrWhiteSpace(horaStr) || horaStr == "0" || horaStr == "0000" || horaStr == "0 00" || horaStr == "00:00" || horaStr == "00:00:00")
             {
                 return null;
+            }
+
+            if (horaStr.Contains(':') && TimeSpan.TryParse(horaStr, out var tsParsed))
+            {
+                return tsParsed == TimeSpan.Zero ? null : $"{tsParsed.Hours:D2}:{tsParsed.Minutes:D2}";
             }
 
             horaStr = horaStr.PadLeft(4, '0');

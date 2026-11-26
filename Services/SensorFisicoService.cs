@@ -17,13 +17,16 @@ namespace BioChecadorAPI.Services
     {
         private readonly ISensorFisicoRepository _repository;
         private readonly IPushSubscriptionStore _subStore;
+        private readonly IServidorContextAccessor _servidorContext;
 
         public SensorFisicoService(
             ISensorFisicoRepository repository,
-            IPushSubscriptionStore subStore)
+            IPushSubscriptionStore subStore,
+            IServidorContextAccessor servidorContext)
         {
             _repository = repository;
             _subStore = subStore;
+            _servidorContext = servidorContext;
         }
 
         public async Task<ApiResponse<List<HuellaFisicaDto>>> ObtenerHuellasActivasAsync()
@@ -129,7 +132,7 @@ namespace BioChecadorAPI.Services
                 });
             }
 
-            _subStore.RegistrarMovimiento(rfcLimpio, tipoMovimiento);
+            _subStore.RegistrarMovimiento(rfcLimpio, tipoMovimiento, _servidorContext.ServerId);
 
             string etiqueta = ObtenerEtiquetaMovimiento(tipoMovimiento);
             string lineaHistorial = ConstruirLineaHistorial(resultado.FechaHora, rfcLimpio, etiqueta);

@@ -1,4 +1,4 @@
-﻿using System.Net.Http.Json;
+using System.Net.Http.Json;
 using BioChecadorAPI.Repositories;
 using static BioChecadorAPI.DTOs.NominaDto;
 using static BioChecadorAPI.Helpers.ResponseHelper;
@@ -15,13 +15,13 @@ namespace BioChecadorAPI.Services
     {
         private readonly INominaRepository _nominaRepo;
         private readonly HttpClient _httpClient;
-        private readonly string _microservicioUrl;
+        private readonly IServidorContextAccessor _servidorContext;
 
-        public NominaService(INominaRepository nominaRepo, IHttpClientFactory httpClientFactory, IConfiguration configuration)
+        public NominaService(INominaRepository nominaRepo, IHttpClientFactory httpClientFactory, IServidorContextAccessor servidorContext)
         {
             _nominaRepo = nominaRepo;
             _httpClient = httpClientFactory.CreateClient("NominaDocApiClient");
-            _microservicioUrl = configuration["Microservicios:NominaDocApiUrl"] ?? "http://localhost:5000";
+            _servidorContext = servidorContext;
         }
 
         public async Task<ApiResponse<List<ReciboNominaDto>>> ConsultarRecibosEmpleadoAsync(int compania, int m103, string? fechaInicial, string? fechaFinal, string? rfcCompania = null)
@@ -64,7 +64,8 @@ namespace BioChecadorAPI.Services
                     Periodos = periodos
                 };
 
-                var response = await _httpClient.PostAsJsonAsync($"{_microservicioUrl}/api/archivos/verificar-recibos", requestMicroservicio);
+                string microservicioUrl = _servidorContext.ObtenerNominaDocApiUrl();
+                var response = await _httpClient.PostAsJsonAsync($"{microservicioUrl}/api/archivos/verificar-recibos", requestMicroservicio);
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -92,7 +93,8 @@ namespace BioChecadorAPI.Services
 
         public async Task<(byte[]? ArchivoBytes, string ContentType, string NombreDescarga)> DescargarArchivoAsync(int anio, int proceso, string tipo, string archivo, string? rfcCompania = null)
         {
-            string url = $"{_microservicioUrl}/api/archivos/descargar/{anio}/{proceso}/{tipo}/{archivo}";
+            string microservicioUrl = _servidorContext.ObtenerNominaDocApiUrl();
+            string url = $"{microservicioUrl}/api/archivos/descargar/{anio}/{proceso}/{tipo}/{archivo}";
             if (!string.IsNullOrWhiteSpace(rfcCompania))
             {
                 url += $"?rfcCompania={Uri.EscapeDataString(rfcCompania.Trim())}";

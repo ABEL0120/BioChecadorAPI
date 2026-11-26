@@ -26,17 +26,26 @@ namespace BioChecadorAPI.Services
         private readonly IPushSubscriptionStore _subStore;
         private readonly IChecadorFisicoTokenService _tokenService;
         private readonly IChecadorFisicoPasskeyService _passkeyService;
+        private readonly IServidorConfigStore _servidorStore;
+        private readonly IServidorContextAccessor _servidorContext;
+        private readonly ILogger<ChecadorService> _logger;
 
         public ChecadorService(
             IAmnRepository amnRepository,
             IPushSubscriptionStore subStore,
             IChecadorFisicoTokenService tokenService,
-            IChecadorFisicoPasskeyService passkeyService)
+            IChecadorFisicoPasskeyService passkeyService,
+            IServidorConfigStore servidorStore,
+            IServidorContextAccessor servidorContext,
+            ILogger<ChecadorService> logger)
         {
             _amnRepository = amnRepository;
             _subStore = subStore;
             _tokenService = tokenService;
             _passkeyService = passkeyService;
+            _servidorStore = servidorStore;
+            _servidorContext = servidorContext;
+            _logger = logger;
         }
 
         public async Task<ApiResponse<EstadoEmpleadoResponseDto>> VerificarRfcAsync(VerificarRfcRequestDto request)
@@ -52,7 +61,18 @@ namespace BioChecadorAPI.Services
             }
 
             string rfcLimpio = request.Rfc.Trim().ToUpperInvariant();
-            var empleado = await _amnRepository.ConsultarEstadoPorRfcAsync(rfcLimpio, request.DispositivoNombre);
+            string serverIdActual = _servidorStore.ObtenerActivoId();
+            _servidorContext.EstablecerServidorActual(serverIdActual);
+
+            EstadoEmpleadoResponseDto? empleado = null;
+            try
+            {
+                empleado = await _amnRepository.ConsultarEstadoPorRfcAsync(rfcLimpio, request.DispositivoNombre);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error al consultar RFC {Rfc} en servidor activo '{ServerId}'.", rfcLimpio, serverIdActual);
+            }
 
             if (empleado == null)
             {
@@ -64,14 +84,23 @@ namespace BioChecadorAPI.Services
                 };
             }
 
+            var servidorResumen = _servidorStore.ObtenerResumen(serverIdActual);
+            empleado.ServidorNombre = servidorResumen?.Nombre;
+            empleado.ServidorHost = servidorResumen?.Host;
+
             var rfcNorm = empleado.Rfc.Trim().ToUpperInvariant();
             var dispNorm = (request.DispositivoNombre ?? string.Empty).Trim();
 
-            // 1. Verificar existencia en JSON
+            // 1. Verificar existencia en JSON dentro del servidor correspondiente
             var todasSuscripciones = _subStore.ObtenerTodas();
-            var empJson = todasSuscripciones.FirstOrDefault(e => e.Rfc.Trim().ToUpperInvariant() == rfcNorm);
-            var dispJson = empJson?.Dispositivos?.FirstOrDefault(d => 
-                (string.IsNullOrWhiteSpace(dispNorm) || string.Equals(d.Dispositivo.Trim(), dispNorm, StringComparison.OrdinalIgnoreCase)) && 
+            var empJson = todasSuscripciones.FirstOrDefault(e =>
+                              e.Rfc.Trim().ToUpperInvariant() == rfcNorm &&
+                              string.Equals((e.ServerId ?? string.Empty).Trim(), serverIdActual, StringComparison.OrdinalIgnoreCase))
+                          ?? todasSuscripciones.FirstOrDefault(e =>
+                              e.Rfc.Trim().ToUpperInvariant() == rfcNorm &&
+                              string.IsNullOrWhiteSpace(e.ServerId));
+            var dispJson = empJson?.Dispositivos?.FirstOrDefault(d =>
+                (string.IsNullOrWhiteSpace(dispNorm) || string.Equals(d.Dispositivo.Trim(), dispNorm, StringComparison.OrdinalIgnoreCase)) &&
                 !string.IsNullOrWhiteSpace(d.PushSubscription)
             );
             bool existeEnJson = dispJson != null;
@@ -89,7 +118,7 @@ namespace BioChecadorAPI.Services
             {
                 if (existeEnJson)
                 {
-                    await _subStore.EliminarDispositivoAsync(rfcNorm, dispNorm);
+                    await _subStore.EliminarDispositivoAsync(rfcNorm, dispNorm, serverIdActual);
                 }
                 if (existeEnBd)
                 {
@@ -300,7 +329,7 @@ namespace BioChecadorAPI.Services
                 };
             }
 
-            _subStore.RegistrarMovimiento(rfcLimpio, dto.TipoMovimiento);
+            _subStore.RegistrarMovimiento(rfcLimpio, dto.TipoMovimiento, _servidorContext.ServerId);
 
             return new ApiResponse<RegistroChecadaResponseDto>
             {
@@ -446,7 +475,7 @@ namespace BioChecadorAPI.Services
                 );
             }
 
-            _subStore.RegistrarMovimiento(rfc, tipoMovimiento);
+            _subStore.RegistrarMovimiento(rfc, tipoMovimiento, _servidorContext.ServerId);
 
             return (StatusCodes.Status200OK, new ApiResponse<ChecadorFisicoResponseDto>
             {

@@ -1,4 +1,4 @@
-﻿namespace BioChecadorAPI.DTOs
+namespace BioChecadorAPI.DTOs
 {
     public enum PushEnvioResultado
     {
@@ -73,6 +73,7 @@
     public class EmpleadoSuscripcionPersistenteDto
     {
         public string Rfc { get; set; } = string.Empty;
+        public string ServerId { get; set; } = string.Empty;
         public int MinutosAnticipacion { get; set; } = 15;
         public string? UltimoMovimiento { get; set; }
         public string? FechaUltimoMovimiento { get; set; }
