@@ -180,11 +180,21 @@ namespace BioChecadorAPI.Services
             byte[] publicKeyBytes;
             try
             {
-                publicKeyBytes = Convert.FromBase64String(dto.PublicKey);
+                string normalizado = (dto.PublicKey ?? string.Empty).Trim().Replace('-', '+').Replace('_', '/');
+                switch (normalizado.Length % 4)
+                {
+                    case 2:
+                        normalizado += "==";
+                        break;
+                    case 3:
+                        normalizado += "=";
+                        break;
+                }
+                publicKeyBytes = Convert.FromBase64String(normalizado);
             }
             catch
             {
-                publicKeyBytes = Encoding.UTF8.GetBytes(dto.PublicKey);
+                publicKeyBytes = Encoding.UTF8.GetBytes(dto.PublicKey ?? string.Empty);
             }
 
             var guardado = await _amnRepository.GuardarBiometriaAsync(

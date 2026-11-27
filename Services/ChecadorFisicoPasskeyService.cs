@@ -148,12 +148,117 @@ namespace BioChecadorAPI.Services
                 return false;
             }
 
-            if (VerificarConSpki(publicKey, signedData, signature))
+            if (VerificarBytesClave(publicKey, signedData, signature))
             {
                 return true;
             }
 
-            return VerificarConCose(publicKey, signedData, signature);
+            // Si Public_Key se guardo como texto ASCII Base64/Base64Url en VARBINARY, intentar decodificarlo.
+            if (IntentarDecodificarDesdeTextoBase64(publicKey, out var bytesDecodificados) &&
+                VerificarBytesClave(bytesDecodificados, signedData, signature))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool VerificarBytesClave(byte[] keyBytes, byte[] signedData, byte[] signature)
+        {
+            if (VerificarConSpki(keyBytes, signedData, signature))
+            {
+                return true;
+            }
+
+            if (VerificarConCose(keyBytes, signedData, signature))
+            {
+                return true;
+            }
+
+            if (ExtraerCoseDesdeAttestationObject(keyBytes, out var coseBytes) &&
+                VerificarConCose(coseBytes, signedData, signature))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IntentarDecodificarDesdeTextoBase64(byte[] rawBytes, out byte[] decoded)
+        {
+            decoded = Array.Empty<byte>();
+            if (rawBytes.Length < 16 || rawBytes.Any(b => b < 0x20 || b > 0x7E))
+            {
+                return false;
+            }
+
+            string texto = Encoding.ASCII.GetString(rawBytes);
+            return IntentarDecodificarBase64Flexible(texto, out decoded) && decoded.Length > 0;
+        }
+
+        private static bool ExtraerCoseDesdeAttestationObject(byte[] attestationBytes, out byte[] coseBytes)
+        {
+            coseBytes = Array.Empty<byte>();
+            try
+            {
+                var reader = new CborReader(attestationBytes, CborConformanceMode.Lax);
+                if (reader.PeekState() != CborReaderState.StartMap)
+                {
+                    return false;
+                }
+
+                int? mapLen = reader.ReadStartMap();
+                byte[]? authData = null;
+                int count = 0;
+
+                while (reader.PeekState() != CborReaderState.EndMap && (!mapLen.HasValue || count < mapLen.Value))
+                {
+                    if (reader.PeekState() == CborReaderState.TextString)
+                    {
+                        string key = reader.ReadTextString();
+                        if (string.Equals(key, "authData", StringComparison.Ordinal) &&
+                            reader.PeekState() == CborReaderState.ByteString)
+                        {
+                            authData = reader.ReadByteString();
+                            break;
+                        }
+
+                        reader.SkipValue();
+                    }
+                    else
+                    {
+                        reader.SkipValue();
+                        reader.SkipValue();
+                    }
+
+                    count++;
+                }
+
+                if (authData == null || authData.Length < 55)
+                {
+                    return false;
+                }
+
+                byte flags = authData[32];
+                if ((flags & 0x40) == 0)
+                {
+                    return false;
+                }
+
+                ushort credIdLength = BinaryPrimitives.ReadUInt16BigEndian(authData.AsSpan(53, 2));
+                int offsetCose = 55 + credIdLength;
+                if (offsetCose >= authData.Length)
+                {
+                    return false;
+                }
+
+                coseBytes = authData.AsSpan(offsetCose).ToArray();
+                return coseBytes.Length > 0;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool VerificarConSpki(byte[] publicKey, byte[] signedData, byte[] signature)
@@ -168,7 +273,8 @@ namespace BioChecadorAPI.Services
                     521 => HashAlgorithmName.SHA512,
                     _ => HashAlgorithmName.SHA256
                 };
-                return ecdsa.VerifyData(signedData, signature, hash, DSASignatureFormat.Rfc3279DerSequence);
+                return ecdsa.VerifyData(signedData, signature, hash, DSASignatureFormat.Rfc3279DerSequence) ||
+                       ecdsa.VerifyData(signedData, signature, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
             }
             catch
             {
@@ -193,6 +299,11 @@ namespace BioChecadorAPI.Services
             try
             {
                 var reader = new CborReader(publicKey, CborConformanceMode.Lax);
+                if (reader.PeekState() != CborReaderState.StartMap)
+                {
+                    return false;
+                }
+
                 int? mapLen = reader.ReadStartMap();
 
                 int kty = 0;
@@ -206,6 +317,15 @@ namespace BioChecadorAPI.Services
                 int count = 0;
                 while (reader.PeekState() != CborReaderState.EndMap && (!mapLen.HasValue || count < mapLen.Value))
                 {
+                    if (reader.PeekState() != CborReaderState.UnsignedInteger &&
+                        reader.PeekState() != CborReaderState.NegativeInteger)
+                    {
+                        reader.SkipValue();
+                        reader.SkipValue();
+                        count++;
+                        continue;
+                    }
+
                     int key = reader.ReadInt32();
                     switch (key)
                     {
@@ -257,11 +377,11 @@ namespace BioChecadorAPI.Services
 
                 if (kty == 2 && x != null && y != null)
                 {
-                    var curve = crv switch
+                    var (curve, coordSize) = crv switch
                     {
-                        2 => ECCurve.NamedCurves.nistP384,
-                        3 => ECCurve.NamedCurves.nistP521,
-                        _ => ECCurve.NamedCurves.nistP256
+                        2 => (ECCurve.NamedCurves.nistP384, 48),
+                        3 => (ECCurve.NamedCurves.nistP521, 66),
+                        _ => (ECCurve.NamedCurves.nistP256, 32)
                     };
 
                     var hash = alg switch
@@ -274,11 +394,16 @@ namespace BioChecadorAPI.Services
                     var ecParams = new ECParameters
                     {
                         Curve = curve,
-                        Q = new ECPoint { X = x, Y = y }
+                        Q = new ECPoint
+                        {
+                            X = AjustarCoordenada(x, coordSize),
+                            Y = AjustarCoordenada(y, coordSize)
+                        }
                     };
 
                     using var ecdsa = ECDsa.Create(ecParams);
-                    return ecdsa.VerifyData(signedData, signature, hash, DSASignatureFormat.Rfc3279DerSequence);
+                    return ecdsa.VerifyData(signedData, signature, hash, DSASignatureFormat.Rfc3279DerSequence) ||
+                           ecdsa.VerifyData(signedData, signature, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
                 }
 
                 if (kty == 3 && n != null && e != null)
@@ -310,6 +435,25 @@ namespace BioChecadorAPI.Services
             {
                 return false;
             }
+        }
+
+        private static byte[] AjustarCoordenada(byte[] coord, int size)
+        {
+            if (coord.Length == size)
+            {
+                return coord;
+            }
+
+            var result = new byte[size];
+            if (coord.Length > size)
+            {
+                Buffer.BlockCopy(coord, coord.Length - size, result, 0, size);
+            }
+            else
+            {
+                Buffer.BlockCopy(coord, 0, result, size - coord.Length, coord.Length);
+            }
+            return result;
         }
 
         private static List<string> GenerarCandidatosCredentialId(string? id, string? rawId)
