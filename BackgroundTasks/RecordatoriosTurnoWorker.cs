@@ -115,8 +115,8 @@ namespace BioChecadorAPI.BackgroundTasks
             var hoyStr = hoy.ToString("yyyy-MM-dd");
             var ahora = DateTime.Now.TimeOfDay;
             var diaHoyNombre = Normalizar(hoy.ToString("dddd", new CultureInfo("es-MX")));
-            var principalId = _servidorStore.ObtenerPrincipalId();
-            var activoId = _servidorStore.ObtenerActivoId();
+            var principalId = _servidorStore.ObtenerPrincipalId(AmbitosServidor.Pwa);
+            var activoId = _servidorStore.ObtenerActivoId(AmbitosServidor.Pwa);
 
             var alertasAEnviar = new List<AlertaEnvioItem>();
 

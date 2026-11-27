@@ -9,18 +9,18 @@ namespace BioChecadorAPI.Services
 {
     public interface IServidorConfigStore
     {
-        List<ServidorResumenDto> ListarResumen();
+        List<ServidorResumenDto> ListarResumen(string? ambito = null);
         ServidorResumenDto? ObtenerResumen(string id);
-        ServidorResumenDto? ObtenerActivo();
-        string ObtenerActivoId();
-        string ObtenerPrincipalId();
+        ServidorResumenDto? ObtenerActivo(string? ambito = AmbitosServidor.Pwa);
+        string ObtenerActivoId(string? ambito = AmbitosServidor.Pwa);
+        string ObtenerPrincipalId(string? ambito = AmbitosServidor.Pwa);
         bool ExisteServidor(string id);
-        string ConstruirConnectionString(string? serverId = null, int timeoutSegundos = 15);
-        string ObtenerNominaDocApiUrl(string? serverId = null);
+        string ConstruirConnectionString(string? serverId = null, int timeoutSegundos = 15, string? ambito = AmbitosServidor.Pwa);
+        string ObtenerNominaDocApiUrl(string? serverId = null, string? ambito = AmbitosServidor.Pwa);
         Task<ProbarServidorResponseDto> ProbarConexionAsync(ProbarServidorRequestDto dto);
         Task<(bool Success, string Message, ServidorResumenDto? Servidor)> CrearAsync(CrearServidorRequestDto dto);
         Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActualizarAsync(string id, ActualizarServidorRequestDto dto);
-        Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActivarAsync(string id);
+        Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActivarAsync(string id, string? ambito = null);
         Task<(bool Success, string Message)> EliminarAsync(string id);
     }
 
@@ -29,6 +29,7 @@ namespace BioChecadorAPI.Services
         private sealed class ServidorAlmacenItem
         {
             public string Id { get; set; } = string.Empty;
+            public string Ambito { get; set; } = AmbitosServidor.Pwa;
             public string Nombre { get; set; } = string.Empty;
             public string Host { get; set; } = string.Empty;
             public string BaseDatos { get; set; } = string.Empty;
@@ -43,6 +44,8 @@ namespace BioChecadorAPI.Services
 
         private sealed class CatalogoServidoresArchivo
         {
+            public string? ServidorActivoPwaId { get; set; }
+            public string? ServidorActivoEscritorioId { get; set; }
             public string? ServidorActivoId { get; set; }
             public List<ServidorAlmacenItem> Servidores { get; set; } = new();
         }
@@ -78,19 +81,12 @@ namespace BioChecadorAPI.Services
                     var cargado = JsonSerializer.Deserialize<CatalogoServidoresArchivo>(json);
                     if (cargado != null && cargado.Servidores.Count > 0)
                     {
-                        if (!cargado.Servidores.Any(s => s.EsPrincipal))
-                        {
-                            cargado.Servidores[0].EsPrincipal = true;
-                        }
-
-                        var principalId = cargado.Servidores.First(s => s.EsPrincipal).Id;
-                        if (string.IsNullOrWhiteSpace(cargado.ServidorActivoId) ||
-                            !cargado.Servidores.Any(s => string.Equals(s.Id, cargado.ServidorActivoId.Trim(), StringComparison.OrdinalIgnoreCase)))
-                        {
-                            cargado.ServidorActivoId = principalId;
-                        }
-
+                        bool modificado = NormalizarCatalogoMigrado(cargado);
                         _catalogo = cargado;
+                        if (modificado)
+                        {
+                            GuardarArchivoSincrono(_catalogo);
+                        }
                         return;
                     }
                 }
@@ -99,17 +95,136 @@ namespace BioChecadorAPI.Services
                 }
             }
 
-            string? connInicial = _configuration.GetConnectionString("SqlServer");
-            if (string.IsNullOrWhiteSpace(connInicial))
+            string? connPwa = _configuration.GetConnectionString("SqlServer");
+            if (string.IsNullOrWhiteSpace(connPwa))
             {
                 throw new InvalidOperationException("Cadena de conexión 'SqlServer' no configurada.");
             }
 
-            var sqlBuilder = new SqlConnectionStringBuilder(connInicial);
-            var principal = new ServidorAlmacenItem
+            string connEscritorio = _configuration.GetConnectionString("EscritorioSqlServer") ?? connPwa;
+
+            var principalPwa = CrearItemInicial("principal", AmbitosServidor.Pwa, "Servidor Principal PWA", connPwa);
+            var principalEscritorio = CrearItemInicial("principal-escritorio", AmbitosServidor.Escritorio, "Servidor Principal Escritorio", connEscritorio);
+
+            _catalogo = new CatalogoServidoresArchivo
             {
-                Id = "principal",
-                Nombre = "Servidor Principal",
+                ServidorActivoPwaId = principalPwa.Id,
+                ServidorActivoEscritorioId = principalEscritorio.Id,
+                Servidores = new List<ServidorAlmacenItem> { principalPwa, principalEscritorio }
+            };
+            GuardarArchivoSincrono(_catalogo);
+        }
+
+        private bool NormalizarCatalogoMigrado(CatalogoServidoresArchivo catalogo)
+        {
+            bool modificado = false;
+
+            foreach (var srv in catalogo.Servidores)
+            {
+                var ambitoNorm = AmbitosServidor.Normalizar(srv.Ambito);
+                if (!string.Equals(srv.Ambito, ambitoNorm, StringComparison.Ordinal))
+                {
+                    srv.Ambito = ambitoNorm;
+                    modificado = true;
+                }
+            }
+
+            var pwaList = catalogo.Servidores.Where(s => s.Ambito == AmbitosServidor.Pwa).ToList();
+            if (pwaList.Count == 0)
+            {
+                string? connPwa = _configuration.GetConnectionString("SqlServer");
+                if (!string.IsNullOrWhiteSpace(connPwa))
+                {
+                    var nuevoPwa = CrearItemInicial("principal", AmbitosServidor.Pwa, "Servidor Principal PWA", connPwa);
+                    catalogo.Servidores.Insert(0, nuevoPwa);
+                    pwaList.Add(nuevoPwa);
+                    modificado = true;
+                }
+            }
+            else if (!pwaList.Any(s => s.EsPrincipal))
+            {
+                pwaList[0].EsPrincipal = true;
+                modificado = true;
+            }
+
+            var escList = catalogo.Servidores.Where(s => s.Ambito == AmbitosServidor.Escritorio).ToList();
+            if (escList.Count == 0)
+            {
+                string? connEsc = _configuration.GetConnectionString("EscritorioSqlServer");
+                ServidorAlmacenItem nuevoEsc;
+                if (!string.IsNullOrWhiteSpace(connEsc))
+                {
+                    nuevoEsc = CrearItemInicial("principal-escritorio", AmbitosServidor.Escritorio, "Servidor Principal Escritorio", connEsc);
+                }
+                else
+                {
+                    var basePwa = pwaList.FirstOrDefault(s => s.EsPrincipal) ?? catalogo.Servidores[0];
+                    nuevoEsc = new ServidorAlmacenItem
+                    {
+                        Id = catalogo.Servidores.Any(s => string.Equals(s.Id, "principal-escritorio", StringComparison.OrdinalIgnoreCase))
+                            ? GenerarIdUnicoEnLista(catalogo.Servidores, "principal-escritorio")
+                            : "principal-escritorio",
+                        Ambito = AmbitosServidor.Escritorio,
+                        Nombre = "Servidor Principal Escritorio",
+                        Host = basePwa.Host,
+                        BaseDatos = basePwa.BaseDatos,
+                        Usuario = basePwa.Usuario,
+                        PasswordCifrado = basePwa.PasswordCifrado,
+                        TrustServerCertificate = basePwa.TrustServerCertificate,
+                        Encrypt = basePwa.Encrypt,
+                        NominaDocApiUrl = basePwa.NominaDocApiUrl,
+                        EsPrincipal = true,
+                        FechaCreacionUtc = DateTime.UtcNow
+                    };
+                }
+
+                catalogo.Servidores.Add(nuevoEsc);
+                escList.Add(nuevoEsc);
+                modificado = true;
+            }
+            else if (!escList.Any(s => s.EsPrincipal))
+            {
+                escList[0].EsPrincipal = true;
+                modificado = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(catalogo.ServidorActivoPwaId) && !string.IsNullOrWhiteSpace(catalogo.ServidorActivoId))
+            {
+                catalogo.ServidorActivoPwaId = catalogo.ServidorActivoId;
+                modificado = true;
+            }
+
+            if (catalogo.ServidorActivoId != null)
+            {
+                catalogo.ServidorActivoId = null;
+                modificado = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(catalogo.ServidorActivoPwaId) ||
+                !pwaList.Any(s => string.Equals(s.Id, catalogo.ServidorActivoPwaId.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                catalogo.ServidorActivoPwaId = (pwaList.FirstOrDefault(s => s.EsPrincipal) ?? pwaList[0]).Id;
+                modificado = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(catalogo.ServidorActivoEscritorioId) ||
+                !escList.Any(s => string.Equals(s.Id, catalogo.ServidorActivoEscritorioId.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                catalogo.ServidorActivoEscritorioId = (escList.FirstOrDefault(s => s.EsPrincipal) ?? escList[0]).Id;
+                modificado = true;
+            }
+
+            return modificado;
+        }
+
+        private ServidorAlmacenItem CrearItemInicial(string id, string ambito, string nombre, string connectionString)
+        {
+            var sqlBuilder = new SqlConnectionStringBuilder(connectionString);
+            return new ServidorAlmacenItem
+            {
+                Id = id,
+                Ambito = ambito,
+                Nombre = nombre,
                 Host = sqlBuilder.DataSource,
                 BaseDatos = sqlBuilder.InitialCatalog,
                 Usuario = sqlBuilder.UserID,
@@ -120,22 +235,19 @@ namespace BioChecadorAPI.Services
                 EsPrincipal = true,
                 FechaCreacionUtc = DateTime.UtcNow
             };
-
-            _catalogo = new CatalogoServidoresArchivo
-            {
-                ServidorActivoId = principal.Id,
-                Servidores = new List<ServidorAlmacenItem> { principal }
-            };
-            GuardarArchivoSincrono(_catalogo);
         }
 
-        public List<ServidorResumenDto> ListarResumen()
+        public List<ServidorResumenDto> ListarResumen(string? ambito = null)
         {
             lock (_memoriaLock)
             {
-                string activoId = ObtenerActivoIdSinLock();
+                string? filtroAmbito = string.IsNullOrWhiteSpace(ambito) ? null : AmbitosServidor.Normalizar(ambito);
+                string activoPwa = ObtenerActivoIdSinLock(AmbitosServidor.Pwa);
+                string activoEsc = ObtenerActivoIdSinLock(AmbitosServidor.Escritorio);
+
                 return _catalogo.Servidores
-                    .Select(s => MapResumen(s, activoId))
+                    .Where(s => filtroAmbito == null || string.Equals(s.Ambito, filtroAmbito, StringComparison.OrdinalIgnoreCase))
+                    .Select(s => MapResumen(s, string.Equals(s.Ambito, AmbitosServidor.Escritorio, StringComparison.OrdinalIgnoreCase) ? activoEsc : activoPwa))
                     .ToList();
             }
         }
@@ -146,29 +258,33 @@ namespace BioChecadorAPI.Services
 
             lock (_memoriaLock)
             {
-                string activoId = ObtenerActivoIdSinLock();
                 var item = _catalogo.Servidores.FirstOrDefault(s => string.Equals(s.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
-                return item == null ? null : MapResumen(item, activoId);
+                if (item == null) return null;
+
+                string activoId = ObtenerActivoIdSinLock(item.Ambito);
+                return MapResumen(item, activoId);
             }
         }
 
-        public ServidorResumenDto? ObtenerActivo()
+        public ServidorResumenDto? ObtenerActivo(string? ambito = AmbitosServidor.Pwa)
         {
             lock (_memoriaLock)
             {
-                string activoId = ObtenerActivoIdSinLock();
+                string ambitoNorm = AmbitosServidor.Normalizar(ambito);
+                string activoId = ObtenerActivoIdSinLock(ambitoNorm);
                 var item = _catalogo.Servidores.FirstOrDefault(s => string.Equals(s.Id, activoId, StringComparison.OrdinalIgnoreCase))
-                    ?? _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)
+                    ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm && s.EsPrincipal)
+                    ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm)
                     ?? _catalogo.Servidores.FirstOrDefault();
                 return item == null ? null : MapResumen(item, activoId);
             }
         }
 
-        public string ObtenerActivoId()
+        public string ObtenerActivoId(string? ambito = AmbitosServidor.Pwa)
         {
             lock (_memoriaLock)
             {
-                return ObtenerActivoIdSinLock();
+                return ObtenerActivoIdSinLock(AmbitosServidor.Normalizar(ambito));
             }
         }
 
@@ -182,27 +298,31 @@ namespace BioChecadorAPI.Services
             }
         }
 
-        public string ObtenerPrincipalId()
+        public string ObtenerPrincipalId(string? ambito = AmbitosServidor.Pwa)
         {
             lock (_memoriaLock)
             {
-                var principal = _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)
+                string ambitoNorm = AmbitosServidor.Normalizar(ambito);
+                var principal = _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm && s.EsPrincipal)
+                    ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm)
+                    ?? _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)
                     ?? _catalogo.Servidores.FirstOrDefault();
-                return principal?.Id ?? "principal";
+                return principal?.Id ?? (ambitoNorm == AmbitosServidor.Escritorio ? "principal-escritorio" : "principal");
             }
         }
 
-        public string ConstruirConnectionString(string? serverId = null, int timeoutSegundos = 15)
+        public string ConstruirConnectionString(string? serverId = null, int timeoutSegundos = 15, string? ambito = AmbitosServidor.Pwa)
         {
             ServidorAlmacenItem? seleccionado;
             lock (_memoriaLock)
             {
-                string fallbackId = ObtenerActivoIdSinLock();
+                string ambitoNorm = AmbitosServidor.Normalizar(ambito);
+                string fallbackId = ObtenerActivoIdSinLock(ambitoNorm);
                 string targetId = string.IsNullOrWhiteSpace(serverId) ? fallbackId : serverId.Trim();
 
                 seleccionado = _catalogo.Servidores.FirstOrDefault(s => string.Equals(s.Id, targetId, StringComparison.OrdinalIgnoreCase))
                     ?? _catalogo.Servidores.FirstOrDefault(s => string.Equals(s.Id, fallbackId, StringComparison.OrdinalIgnoreCase))
-                    ?? _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)
+                    ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm && s.EsPrincipal)
                     ?? _catalogo.Servidores.FirstOrDefault();
             }
 
@@ -222,12 +342,13 @@ namespace BioChecadorAPI.Services
                 timeoutSegundos);
         }
 
-        public string ObtenerNominaDocApiUrl(string? serverId = null)
+        public string ObtenerNominaDocApiUrl(string? serverId = null, string? ambito = AmbitosServidor.Pwa)
         {
             string? urlServidor = null;
             lock (_memoriaLock)
             {
-                string fallbackId = ObtenerActivoIdSinLock();
+                string ambitoNorm = AmbitosServidor.Normalizar(ambito);
+                string fallbackId = ObtenerActivoIdSinLock(ambitoNorm);
                 string targetId = string.IsNullOrWhiteSpace(serverId) ? fallbackId : serverId.Trim();
 
                 var item = _catalogo.Servidores.FirstOrDefault(s => string.Equals(s.Id, targetId, StringComparison.OrdinalIgnoreCase))
@@ -290,6 +411,7 @@ namespace BioChecadorAPI.Services
 
         public async Task<(bool Success, string Message, ServidorResumenDto? Servidor)> CrearAsync(CrearServidorRequestDto dto)
         {
+            string ambito = AmbitosServidor.Normalizar(dto.Ambito);
             string nombre = dto.Nombre.Trim();
             string host = dto.Host.Trim();
             string baseDatos = dto.BaseDatos.Trim();
@@ -320,15 +442,18 @@ namespace BioChecadorAPI.Services
             {
                 lock (_memoriaLock)
                 {
-                    if (_catalogo.Servidores.Any(s => string.Equals(s.Nombre, nombre, StringComparison.OrdinalIgnoreCase)))
+                    if (_catalogo.Servidores.Any(s =>
+                        string.Equals(s.Ambito, ambito, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(s.Nombre, nombre, StringComparison.OrdinalIgnoreCase)))
                     {
-                        return (false, $"Ya existe un servidor registrado con el nombre '{nombre}'.", null);
+                        return (false, $"Ya existe una conexión registrada con el nombre '{nombre}' en {ambito.ToUpperInvariant()}.", null);
                     }
 
-                    string id = GenerarIdUnico(nombre);
+                    string id = GenerarIdUnicoEnLista(_catalogo.Servidores, $"{ambito}-{nombre}");
                     var nuevo = new ServidorAlmacenItem
                     {
                         Id = id,
+                        Ambito = ambito,
                         Nombre = nombre,
                         Host = host,
                         BaseDatos = baseDatos,
@@ -343,7 +468,7 @@ namespace BioChecadorAPI.Services
 
                     _catalogo.Servidores.Add(nuevo);
                     GuardarArchivoSincrono(_catalogo);
-                    return (true, "Conexión registrada correctamente.", MapResumen(nuevo, ObtenerActivoIdSinLock()));
+                    return (true, "Conexión registrada correctamente.", MapResumen(nuevo, ObtenerActivoIdSinLock(ambito)));
                 }
             }
             finally
@@ -406,12 +531,13 @@ namespace BioChecadorAPI.Services
                     }
 
                     bool nombreDuplicado = _catalogo.Servidores.Any(s =>
+                        string.Equals(s.Ambito, item.Ambito, StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(s.Id, item.Id, StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(s.Nombre, nombre, StringComparison.OrdinalIgnoreCase));
 
                     if (nombreDuplicado)
                     {
-                        return (false, $"Ya existe otro servidor con el nombre '{nombre}'.", null);
+                        return (false, $"Ya existe otra conexión con el nombre '{nombre}' en {item.Ambito.ToUpperInvariant()}.", null);
                     }
 
                     item.Nombre = nombre;
@@ -427,7 +553,7 @@ namespace BioChecadorAPI.Services
                     item.NominaDocApiUrl = nominaUrl;
 
                     GuardarArchivoSincrono(_catalogo);
-                    return (true, "Conexión actualizada correctamente.", MapResumen(item, ObtenerActivoIdSinLock()));
+                    return (true, "Conexión actualizada correctamente.", MapResumen(item, ObtenerActivoIdSinLock(item.Ambito)));
                 }
             }
             finally
@@ -436,7 +562,7 @@ namespace BioChecadorAPI.Services
             }
         }
 
-        public async Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActivarAsync(string id)
+        public async Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActivarAsync(string id, string? ambito = null)
         {
             if (string.IsNullOrWhiteSpace(id))
             {
@@ -454,9 +580,27 @@ namespace BioChecadorAPI.Services
                         return (false, "Servidor no encontrado.", null);
                     }
 
-                    _catalogo.ServidorActivoId = item.Id;
+                    if (!string.IsNullOrWhiteSpace(ambito))
+                    {
+                        string ambitoSolicitado = AmbitosServidor.Normalizar(ambito);
+                        if (!string.Equals(item.Ambito, ambitoSolicitado, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return (false, $"La conexión '{item.Nombre}' pertenece al ámbito '{item.Ambito}' y no a '{ambitoSolicitado}'.", null);
+                        }
+                    }
+
+                    if (string.Equals(item.Ambito, AmbitosServidor.Escritorio, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _catalogo.ServidorActivoEscritorioId = item.Id;
+                    }
+                    else
+                    {
+                        _catalogo.ServidorActivoPwaId = item.Id;
+                    }
+
                     GuardarArchivoSincrono(_catalogo);
-                    return (true, $"Ahora usando '{item.Nombre}' ({item.Host}) para todos.", MapResumen(item, item.Id));
+                    string etiqueta = item.Ambito == AmbitosServidor.Escritorio ? "Escritorio" : "PWA";
+                    return (true, $"Conexión {etiqueta} cambiada a '{item.Nombre}' ({item.Host}).", MapResumen(item, item.Id));
                 }
             }
             finally
@@ -485,16 +629,29 @@ namespace BioChecadorAPI.Services
 
                     if (item.EsPrincipal)
                     {
-                        return (false, "No se puede eliminar el servidor principal.");
+                        return (false, "No se puede eliminar la conexión principal.");
                     }
 
-                    bool eraActivo = string.Equals(_catalogo.ServidorActivoId, item.Id, StringComparison.OrdinalIgnoreCase);
+                    string ambitoItem = item.Ambito;
+                    bool eraActivoEscritorio = ambitoItem == AmbitosServidor.Escritorio &&
+                        string.Equals(_catalogo.ServidorActivoEscritorioId, item.Id, StringComparison.OrdinalIgnoreCase);
+                    bool eraActivoPwa = ambitoItem == AmbitosServidor.Pwa &&
+                        string.Equals(_catalogo.ServidorActivoPwaId, item.Id, StringComparison.OrdinalIgnoreCase);
+
                     _catalogo.Servidores.Remove(item);
 
-                    if (eraActivo)
+                    if (eraActivoEscritorio)
                     {
-                        _catalogo.ServidorActivoId = _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)?.Id
-                            ?? _catalogo.Servidores.FirstOrDefault()?.Id;
+                        _catalogo.ServidorActivoEscritorioId = _catalogo.Servidores
+                            .FirstOrDefault(s => s.Ambito == AmbitosServidor.Escritorio && s.EsPrincipal)?.Id
+                            ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == AmbitosServidor.Escritorio)?.Id;
+                    }
+
+                    if (eraActivoPwa)
+                    {
+                        _catalogo.ServidorActivoPwaId = _catalogo.Servidores
+                            .FirstOrDefault(s => s.Ambito == AmbitosServidor.Pwa && s.EsPrincipal)?.Id
+                            ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == AmbitosServidor.Pwa)?.Id;
                     }
 
                     GuardarArchivoSincrono(_catalogo);
@@ -507,17 +664,26 @@ namespace BioChecadorAPI.Services
             }
         }
 
-        private string ObtenerActivoIdSinLock()
+        private string ObtenerActivoIdSinLock(string ambitoNorm)
         {
-            if (!string.IsNullOrWhiteSpace(_catalogo.ServidorActivoId) &&
-                _catalogo.Servidores.Any(s => string.Equals(s.Id, _catalogo.ServidorActivoId.Trim(), StringComparison.OrdinalIgnoreCase)))
+            string? activoId = ambitoNorm == AmbitosServidor.Escritorio
+                ? _catalogo.ServidorActivoEscritorioId
+                : _catalogo.ServidorActivoPwaId;
+
+            if (!string.IsNullOrWhiteSpace(activoId) &&
+                _catalogo.Servidores.Any(s =>
+                    string.Equals(s.Ambito, ambitoNorm, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(s.Id, activoId.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
-                return _catalogo.ServidorActivoId.Trim();
+                return activoId.Trim();
             }
 
-            var principal = _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)
+            var principal = _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm && s.EsPrincipal)
+                ?? _catalogo.Servidores.FirstOrDefault(s => s.Ambito == ambitoNorm)
+                ?? _catalogo.Servidores.FirstOrDefault(s => s.EsPrincipal)
                 ?? _catalogo.Servidores.FirstOrDefault();
-            return principal?.Id ?? "principal";
+
+            return principal?.Id ?? (ambitoNorm == AmbitosServidor.Escritorio ? "principal-escritorio" : "principal");
         }
 
         private async Task<ProbarServidorResponseDto> EjecutarPruebaSqlAsync(string connectionString)
@@ -599,7 +765,7 @@ namespace BioChecadorAPI.Services
             return builder.ConnectionString;
         }
 
-        private string GenerarIdUnico(string nombre)
+        private static string GenerarIdUnicoEnLista(List<ServidorAlmacenItem> existentes, string nombre)
         {
             var sb = new StringBuilder();
             foreach (char c in nombre.Trim().ToLowerInvariant())
@@ -619,14 +785,14 @@ namespace BioChecadorAPI.Services
             {
                 slug = "srv";
             }
-            if (slug.Length > 24)
+            if (slug.Length > 28)
             {
-                slug = slug.Substring(0, 24).TrimEnd('-');
+                slug = slug.Substring(0, 28).TrimEnd('-');
             }
 
             string candidato = slug;
             int sufijo = 2;
-            while (_catalogo.Servidores.Any(s => string.Equals(s.Id, candidato, StringComparison.OrdinalIgnoreCase)))
+            while (existentes.Any(s => string.Equals(s.Id, candidato, StringComparison.OrdinalIgnoreCase)))
             {
                 candidato = $"{slug}-{sufijo}";
                 sufijo++;
@@ -648,6 +814,7 @@ namespace BioChecadorAPI.Services
             return new ServidorResumenDto
             {
                 Id = item.Id,
+                Ambito = item.Ambito,
                 Nombre = item.Nombre,
                 Host = item.Host,
                 BaseDatos = item.BaseDatos,

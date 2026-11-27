@@ -277,8 +277,8 @@ namespace BioChecadorAPI.Services
             await _lock.WaitAsync();
             try
             {
-                var activoId = servidorStore.ObtenerActivoId();
-                var principalId = servidorStore.ObtenerPrincipalId();
+                var activoId = servidorStore.ObtenerActivoId(AmbitosServidor.Pwa);
+                var principalId = servidorStore.ObtenerPrincipalId(AmbitosServidor.Pwa);
                 bool huboCambios = false;
 
                 using var serverScope = serviceProvider.CreateScope();

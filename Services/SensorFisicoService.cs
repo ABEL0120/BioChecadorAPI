@@ -11,6 +11,7 @@ namespace BioChecadorAPI.Services
         Task<ApiResponse<UltimoMovimientoSensorHoyDto>> ObtenerUltimoMovimientoHoyAsync(string rfc);
         Task<(int StatusCode, ApiResponse<SensorFisicoResponseDto> Response)> RegistrarChecadaAsync(MarcarSensorFisicoRequestDto dto);
         Task<ApiResponse<List<UltimaChecadaSensorDto>>> ObtenerUltimasChecadasAsync(int limite, string? dispositivoNombre);
+        Task<(int StatusCode, ApiResponse<EnrolarSensorFisicoResponseDto> Response)> EnrolarHuellasAsync(EnrolarSensorFisicoRequestDto dto);
     }
 
     public class SensorFisicoService : ISensorFisicoService
@@ -184,6 +185,68 @@ namespace BioChecadorAPI.Services
                 Message = "Historial consultado correctamente.",
                 Data = lista
             };
+        }
+
+        public async Task<(int StatusCode, ApiResponse<EnrolarSensorFisicoResponseDto> Response)> EnrolarHuellasAsync(
+            EnrolarSensorFisicoRequestDto dto)
+        {
+            string rfcLimpio = dto.Rfc.Trim().ToUpperInvariant();
+            var templates = new List<byte[]>(dto.TemplatesBase64.Count);
+
+            foreach (var b64 in dto.TemplatesBase64)
+            {
+                if (string.IsNullOrWhiteSpace(b64))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    byte[] bytes = Convert.FromBase64String(b64.Trim());
+                    if (bytes.Length > 1)
+                    {
+                        templates.Add(bytes);
+                    }
+                }
+                catch
+                {
+                    return (StatusCodes.Status400BadRequest, new ApiResponse<EnrolarSensorFisicoResponseDto>
+                    {
+                        Success = false,
+                        Message = "Una de las plantillas biométricas no tiene un formato Base64 válido."
+                    });
+                }
+            }
+
+            if (templates.Count == 0)
+            {
+                return (StatusCodes.Status400BadRequest, new ApiResponse<EnrolarSensorFisicoResponseDto>
+                {
+                    Success = false,
+                    Message = "No se recibieron plantillas biométricas válidas para registrar."
+                });
+            }
+
+            int registradas = await _repository.InsertarHuellasFisicasAsync(rfcLimpio, templates);
+            if (registradas <= 0)
+            {
+                return (StatusCodes.Status400BadRequest, new ApiResponse<EnrolarSensorFisicoResponseDto>
+                {
+                    Success = false,
+                    Message = "No se pudieron guardar las huellas físicas en la base de datos."
+                });
+            }
+
+            return (StatusCodes.Status200OK, new ApiResponse<EnrolarSensorFisicoResponseDto>
+            {
+                Success = true,
+                Message = "Huellas físicas registradas correctamente.",
+                Data = new EnrolarSensorFisicoResponseDto
+                {
+                    Rfc = rfcLimpio,
+                    HuellasRegistradas = registradas
+                }
+            });
         }
 
         private static (bool RequiereSeleccion, string? SiguienteMovimiento, string[]? Opciones) ResolverMovimiento(

@@ -57,4 +57,22 @@ namespace BioChecadorAPI.DTOs
         public string DispositivoNombre { get; set; } = string.Empty;
         public string LineaHistorial { get; set; } = string.Empty;
     }
+
+    public class EnrolarSensorFisicoRequestDto
+    {
+        [Required(ErrorMessage = "El RFC es obligatorio.")]
+        [StringLength(13, MinimumLength = 12, ErrorMessage = "El RFC debe tener 12 o 13 caracteres.")]
+        [RegularExpression(@"^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$", ErrorMessage = "El RFC no tiene un formato válido.")]
+        public string Rfc { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Las plantillas biométricas son obligatorias.")]
+        [MinLength(1, ErrorMessage = "Debes enviar al menos una plantilla biométrica.")]
+        public List<string> TemplatesBase64 { get; set; } = new();
+    }
+
+    public class EnrolarSensorFisicoResponseDto
+    {
+        public string Rfc { get; set; } = string.Empty;
+        public int HuellasRegistradas { get; set; }
+    }
 }

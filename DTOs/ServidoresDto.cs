@@ -2,6 +2,21 @@ using System.ComponentModel.DataAnnotations;
 
 namespace BioChecadorAPI.DTOs
 {
+    public static class AmbitosServidor
+    {
+        public const string Pwa = "pwa";
+        public const string Escritorio = "escritorio";
+
+        public static string Normalizar(string? ambito)
+        {
+            if (string.IsNullOrWhiteSpace(ambito)) return Pwa;
+            var val = ambito.Trim().ToLowerInvariant();
+            return val is Escritorio or "desktop" or "sensor" or "sensor-fisico"
+                ? Escritorio
+                : Pwa;
+        }
+    }
+
     public class ServidorAuthRequestDto
     {
         [Required(ErrorMessage = "La clave de acceso es obligatoria.")]
@@ -18,6 +33,7 @@ namespace BioChecadorAPI.DTOs
     public class ServidorResumenDto
     {
         public string Id { get; set; } = string.Empty;
+        public string Ambito { get; set; } = AmbitosServidor.Pwa;
         public string Nombre { get; set; } = string.Empty;
         public string Host { get; set; } = string.Empty;
         public string BaseDatos { get; set; } = string.Empty;
@@ -33,6 +49,7 @@ namespace BioChecadorAPI.DTOs
     public class EstadoServidorPublicoDto
     {
         public string Id { get; set; } = string.Empty;
+        public string Ambito { get; set; } = AmbitosServidor.Pwa;
         public string Nombre { get; set; } = string.Empty;
         public string Host { get; set; } = string.Empty;
         public string BaseDatos { get; set; } = string.Empty;
@@ -42,6 +59,9 @@ namespace BioChecadorAPI.DTOs
 
     public class CrearServidorRequestDto
     {
+        [MaxLength(20)]
+        public string Ambito { get; set; } = AmbitosServidor.Pwa;
+
         [Required(ErrorMessage = "El nombre del servidor es obligatorio.")]
         [MaxLength(80)]
         public string Nombre { get; set; } = string.Empty;

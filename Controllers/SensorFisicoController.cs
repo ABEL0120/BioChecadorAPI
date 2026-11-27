@@ -73,5 +73,27 @@ namespace BioChecadorAPI.Controllers
             var respuesta = await _sensorFisicoService.ObtenerUltimasChecadasAsync(limite, dispositivoNombre);
             return Ok(respuesta);
         }
+
+        [HttpPost("enrolar")]
+        [ProducesResponseType(typeof(ApiResponse<EnrolarSensorFisicoResponseDto>), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(ApiResponse<EnrolarSensorFisicoResponseDto>), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> Enrolar([FromBody] EnrolarSensorFisicoRequestDto dto)
+        {
+            if (!ModelState.IsValid)
+            {
+                var errores = string.Join(" | ", ModelState.Values
+                    .SelectMany(v => v.Errors)
+                    .Select(e => !string.IsNullOrWhiteSpace(e.ErrorMessage) ? e.ErrorMessage : e.Exception?.Message));
+
+                return BadRequest(new ApiResponse<EnrolarSensorFisicoResponseDto>
+                {
+                    Success = false,
+                    Message = string.IsNullOrWhiteSpace(errores) ? "Parámetros de solicitud inválidos." : errores
+                });
+            }
+
+            var (statusCode, respuesta) = await _sensorFisicoService.EnrolarHuellasAsync(dto);
+            return StatusCode(statusCode, respuesta);
+        }
     }
 }

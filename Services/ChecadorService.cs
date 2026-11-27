@@ -61,17 +61,22 @@ namespace BioChecadorAPI.Services
             }
 
             string rfcLimpio = request.Rfc.Trim().ToUpperInvariant();
-            string serverIdActual = _servidorStore.ObtenerActivoId();
-            _servidorContext.EstablecerServidorActual(serverIdActual);
+            if (!string.Equals(_servidorContext.Ambito, AmbitosServidor.Escritorio, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(request.DispositivoNombre?.Trim(), "Windows Device (Sensor Fisico)", StringComparison.OrdinalIgnoreCase))
+            {
+                _servidorContext.EstablecerAmbito(AmbitosServidor.Escritorio);
+            }
+
+            string serverIdActual = _servidorContext.ServerId;
 
             EstadoEmpleadoResponseDto? empleado = null;
             try
             {
-                empleado = await _amnRepository.ConsultarEstadoPorRfcAsync(rfcLimpio, request.DispositivoNombre);
+                empleado = await _amnRepository.ConsultarEstadoPorRfcAsync(rfcLimpio, request.DispositivoNombre ?? string.Empty);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error al consultar RFC {Rfc} en servidor activo '{ServerId}'.", rfcLimpio, serverIdActual);
+                _logger.LogWarning(ex, "Error al consultar RFC {Rfc} en servidor activo '{ServerId}' ({Ambito}).", rfcLimpio, serverIdActual, _servidorContext.Ambito);
             }
 
             if (empleado == null)
@@ -90,6 +95,17 @@ namespace BioChecadorAPI.Services
 
             var rfcNorm = empleado.Rfc.Trim().ToUpperInvariant();
             var dispNorm = (request.DispositivoNombre ?? string.Empty).Trim();
+
+            if (!string.Equals(_servidorContext.Ambito, AmbitosServidor.Pwa, StringComparison.OrdinalIgnoreCase))
+            {
+                empleado.TieneSuscripcionPush = false;
+                return new ApiResponse<EstadoEmpleadoResponseDto>
+                {
+                    Success = true,
+                    Message = "Empleado verificado con éxito.",
+                    Data = empleado
+                };
+            }
 
             // 1. Verificar existencia en JSON dentro del servidor correspondiente
             var todasSuscripciones = _subStore.ObtenerTodas();

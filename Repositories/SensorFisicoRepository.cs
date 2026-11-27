@@ -18,6 +18,7 @@ namespace BioChecadorAPI.Repositories
             decimal latitud,
             decimal longitud);
         Task<List<UltimaChecadaSensorRow>> ObtenerUltimasChecadasAsync(int limite, string? dispositivoNombre);
+        Task<int> InsertarHuellasFisicasAsync(string rfc, List<byte[]> templates);
     }
 
     public sealed class UltimaChecadaSensorRow
@@ -53,6 +54,53 @@ namespace BioChecadorAPI.Repositories
 
             var rows = await conn.QueryAsync<AMN_Biometria_Fisica>(query);
             return rows.ToList();
+        }
+
+        public async Task<int> InsertarHuellasFisicasAsync(string rfc, List<byte[]> templates)
+        {
+            if (templates == null || templates.Count == 0)
+            {
+                return 0;
+            }
+
+            using var conn = (SqlConnection)_connectionFactory.CreateConnection();
+            await conn.OpenAsync();
+            using var tx = await conn.BeginTransactionAsync();
+
+            const string queryMax = @"SELECT ISNULL(MAX(Numero), 0) FROM AMN_Biometria_Fisica WITH (UPDLOCK, HOLDLOCK)";
+            int numeroActual = await conn.ExecuteScalarAsync<int>(queryMax, transaction: tx);
+
+            string fechaAlta = BDHelper.FormatearFechaHora(DateTime.Now);
+            string rfcLimpio = rfc.Trim().ToUpperInvariant();
+            int insertados = 0;
+
+            const string queryInsert = @"INSERT INTO AMN_Biometria_Fisica (Numero, RFC, Template, Fecha_Alta, Baja)
+                VALUES (@Numero, @Rfc, @Template, @FechaAlta, '')";
+
+            foreach (var template in templates)
+            {
+                if (template == null || template.Length <= 1)
+                {
+                    continue;
+                }
+
+                numeroActual++;
+                int rows = await conn.ExecuteAsync(queryInsert, new
+                {
+                    Numero = numeroActual,
+                    Rfc = rfcLimpio,
+                    Template = template,
+                    FechaAlta = fechaAlta
+                }, transaction: tx);
+
+                if (rows > 0)
+                {
+                    insertados++;
+                }
+            }
+
+            await tx.CommitAsync();
+            return insertados;
         }
 
         public async Task<string> ObtenerUltimoMovimientoHoyAsync(string rfc, string fechaHoy)

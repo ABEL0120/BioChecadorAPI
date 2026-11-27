@@ -12,15 +12,18 @@ namespace BioChecadorAPI.Controllers
         private const string HeaderAdminToken = "X-Admin-Token";
 
         private readonly IServidorConfigStore _store;
+        private readonly IServidorContextAccessor _contextAccessor;
         private readonly IServidorTokenService _tokenService;
         private readonly ILogger<ServidoresController> _logger;
 
         public ServidoresController(
             IServidorConfigStore store,
+            IServidorContextAccessor contextAccessor,
             IServidorTokenService tokenService,
             ILogger<ServidoresController> logger)
         {
             _store = store;
+            _contextAccessor = contextAccessor;
             _tokenService = tokenService;
             _logger = logger;
         }
@@ -29,7 +32,7 @@ namespace BioChecadorAPI.Controllers
         [ProducesResponseType(typeof(ApiResponse<ServidorAuthResponseDto>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ApiResponse<ServidorAuthResponseDto>), StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(typeof(ApiResponse<ServidorAuthResponseDto>), StatusCodes.Status429TooManyRequests)]
-        public IActionResult Autorizar([FromBody] ServidorAuthRequestDto dto)
+        public IActionResult Autorizar([FromBody] ServidorAuthRequestDto dto, [FromQuery] string? ambito = null)
         {
             if (!ModelState.IsValid)
             {
@@ -68,6 +71,10 @@ namespace BioChecadorAPI.Controllers
 
             _logger.LogInformation("Acceso administrativo a servidores concedido para IP {Ip}", clientIp);
 
+            string ambitoObjetivo = string.IsNullOrWhiteSpace(ambito)
+                ? _contextAccessor.Ambito
+                : AmbitosServidor.Normalizar(ambito);
+
             return Ok(new ApiResponse<ServidorAuthResponseDto>
             {
                 Success = true,
@@ -76,16 +83,20 @@ namespace BioChecadorAPI.Controllers
                 {
                     AdminToken = adminToken,
                     ExpiraUtc = expiraUtc,
-                    Servidores = _store.ListarResumen()
+                    Servidores = _store.ListarResumen(ambitoObjetivo)
                 }
             });
         }
 
         [HttpGet("actual")]
         [ProducesResponseType(typeof(ApiResponse<EstadoServidorPublicoDto>), StatusCodes.Status200OK)]
-        public IActionResult ObtenerServidorActual()
+        public IActionResult ObtenerServidorActual([FromQuery] string? ambito = null)
         {
-            var actual = _store.ObtenerActivo();
+            string ambitoObjetivo = string.IsNullOrWhiteSpace(ambito)
+                ? _contextAccessor.Ambito
+                : AmbitosServidor.Normalizar(ambito);
+
+            var actual = _store.ObtenerActivo(ambitoObjetivo);
             if (actual == null)
             {
                 return NotFound(new ApiResponse<EstadoServidorPublicoDto>
@@ -102,6 +113,7 @@ namespace BioChecadorAPI.Controllers
                 Data = new EstadoServidorPublicoDto
                 {
                     Id = actual.Id,
+                    Ambito = actual.Ambito,
                     Nombre = actual.Nombre,
                     Host = actual.Host,
                     BaseDatos = actual.BaseDatos,
@@ -111,10 +123,39 @@ namespace BioChecadorAPI.Controllers
             });
         }
 
+        [HttpGet("publicos")]
+        [ProducesResponseType(typeof(ApiResponse<List<EstadoServidorPublicoDto>>), StatusCodes.Status200OK)]
+        public IActionResult ListarPublicos([FromQuery] string? ambito = null)
+        {
+            string ambitoObjetivo = string.IsNullOrWhiteSpace(ambito)
+                ? _contextAccessor.Ambito
+                : AmbitosServidor.Normalizar(ambito);
+
+            var lista = _store.ListarResumen(ambitoObjetivo)
+                .Select(s => new EstadoServidorPublicoDto
+                {
+                    Id = s.Id,
+                    Ambito = s.Ambito,
+                    Nombre = s.Nombre,
+                    Host = s.Host,
+                    BaseDatos = s.BaseDatos,
+                    EsPrincipal = s.EsPrincipal,
+                    EsActivo = s.EsActivo
+                })
+                .ToList();
+
+            return Ok(new ApiResponse<List<EstadoServidorPublicoDto>>
+            {
+                Success = true,
+                Message = "Servidores públicos obtenidos.",
+                Data = lista
+            });
+        }
+
         [HttpGet]
         [ProducesResponseType(typeof(ApiResponse<List<ServidorResumenDto>>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ApiResponse<List<ServidorResumenDto>>), StatusCodes.Status401Unauthorized)]
-        public IActionResult Listar()
+        public IActionResult Listar([FromQuery] string? ambito = null)
         {
             if (!ValidarAdminHeader(out var unauthorizedResult))
             {
@@ -125,7 +166,7 @@ namespace BioChecadorAPI.Controllers
             {
                 Success = true,
                 Message = "Servidores obtenidos.",
-                Data = _store.ListarResumen()
+                Data = _store.ListarResumen(ambito)
             });
         }
 
@@ -189,8 +230,8 @@ namespace BioChecadorAPI.Controllers
                 });
             }
 
-            _logger.LogInformation("Servidor '{Nombre}' ({Id}) dado de alta desde IP {Ip}",
-                servidor?.Nombre, servidor?.Id, HttpContext.Connection.RemoteIpAddress?.ToString());
+            _logger.LogInformation("Servidor '{Nombre}' ({Id}, ámbito {Ambito}) dado de alta desde IP {Ip}",
+                servidor?.Nombre, servidor?.Id, servidor?.Ambito, HttpContext.Connection.RemoteIpAddress?.ToString());
 
             return Ok(new ApiResponse<ServidorResumenDto>
             {
@@ -245,14 +286,14 @@ namespace BioChecadorAPI.Controllers
         [ProducesResponseType(typeof(ApiResponse<ServidorResumenDto>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ApiResponse<ServidorResumenDto>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ApiResponse<ServidorResumenDto>), StatusCodes.Status401Unauthorized)]
-        public async Task<IActionResult> Activar(string id)
+        public async Task<IActionResult> Activar(string id, [FromQuery] string? ambito = null)
         {
             if (!ValidarAdminHeader(out var unauthorizedResult))
             {
                 return unauthorizedResult!;
             }
 
-            var (success, message, servidor) = await _store.ActivarAsync(id);
+            var (success, message, servidor) = await _store.ActivarAsync(id, ambito);
             if (!success)
             {
                 return BadRequest(new ApiResponse<ServidorResumenDto>
@@ -262,8 +303,8 @@ namespace BioChecadorAPI.Controllers
                 });
             }
 
-            _logger.LogInformation("Servidor activo cambiado globalmente a '{Nombre}' ({Id}) desde IP {Ip}",
-                servidor?.Nombre, servidor?.Id, HttpContext.Connection.RemoteIpAddress?.ToString());
+            _logger.LogInformation("Servidor activo ({Ambito}) cambiado a '{Nombre}' ({Id}) desde IP {Ip}",
+                servidor?.Ambito, servidor?.Nombre, servidor?.Id, HttpContext.Connection.RemoteIpAddress?.ToString());
 
             return Ok(new ApiResponse<ServidorResumenDto>
             {
