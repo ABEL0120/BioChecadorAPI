@@ -305,18 +305,19 @@ namespace BioChecadorAPI.Services
                 };
             }
 
-            if (!empleado.TieneBiometria)
-            {
-                return new ApiResponse<RegistroChecadaResponseDto>
-                {
-                    Success = false,
-                    Message = "El empleado no cuenta con biometría registrada. Debe enrolarse primero."
-                };
-            }
-
-            var credencialValida = await _amnRepository.ValidarCredencialBiometricaAsync(rfcLimpio, dto.CredentialId.Trim());
+            var credencialTrim = (dto.CredentialId ?? string.Empty).Trim();
+            var credencialValida = await _amnRepository.ValidarCredencialBiometricaAsync(rfcLimpio, credencialTrim);
             if (!credencialValida)
             {
+                if (!empleado.TieneBiometria)
+                {
+                    return new ApiResponse<RegistroChecadaResponseDto>
+                    {
+                        Success = false,
+                        Message = "El empleado no cuenta con biometría registrada. Debe enrolarse primero."
+                    };
+                }
+
                 return new ApiResponse<RegistroChecadaResponseDto>
                 {
                     Success = false,

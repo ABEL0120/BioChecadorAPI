@@ -345,6 +345,32 @@ namespace BioChecadorAPI.Controllers
             });
         }
 
+        [HttpPost("{id}/estructura")]
+        public async Task<IActionResult> EjecutarEstructura(string id)
+        {
+            if (!ValidarAdminHeader(out var unauthorizedResult))
+                return unauthorizedResult!;
+
+            var (success, message, data) = await _store.EjecutarEstructuraAsync(id);
+            if (!success)
+            {
+                return BadRequest(new ApiResponse<EjecutarEstructuraResponseDto>
+                {
+                    Success = false,
+                    Message = message,
+                    Data = data
+                });
+            }
+
+            _logger.LogInformation("Estructura ejecutada en servidor {Nombre} ({BaseDatos})", data?.ServidorNombre, data?.BaseDatos);
+            return Ok(new ApiResponse<EjecutarEstructuraResponseDto>
+            {
+                Success = true,
+                Message = message,
+                Data = data
+            });
+        }
+
         private bool ValidarAdminHeader(out IActionResult? unauthorizedResult)
         {
             string? token = Request.Headers[HeaderAdminToken].FirstOrDefault();

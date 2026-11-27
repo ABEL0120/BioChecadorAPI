@@ -22,6 +22,7 @@ namespace BioChecadorAPI.Services
         Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActualizarAsync(string id, ActualizarServidorRequestDto dto);
         Task<(bool Success, string Message, ServidorResumenDto? Servidor)> ActivarAsync(string id, string? ambito = null);
         Task<(bool Success, string Message)> EliminarAsync(string id);
+        Task<(bool Success, string Message, EjecutarEstructuraResponseDto? Data)> EjecutarEstructuraAsync(string id);
     }
 
     public class ServidorConfigStore : IServidorConfigStore
@@ -684,6 +685,207 @@ namespace BioChecadorAPI.Services
                 ?? _catalogo.Servidores.FirstOrDefault();
 
             return principal?.Id ?? (ambitoNorm == AmbitosServidor.Escritorio ? "principal-escritorio" : "principal");
+        }
+
+        private sealed record ColumnaEstructuraDefinicion(
+            string Nombre,
+            string DefinicionAlterSql,
+            string? DefinicionAlterLongitudSql = null,
+            int? LongitudMaximaEsperada = null);
+
+        private sealed record TablaEstructuraDefinicion(
+            string Nombre,
+            ColumnaEstructuraDefinicion[] Columnas);
+
+        private static readonly TablaEstructuraDefinicion[] TablasEstructuraRequeridas =
+        {
+            new(
+                "AMN_Biometria_Fisica",
+                new[]
+                {
+                    new ColumnaEstructuraDefinicion("Numero", "int NOT NULL DEFAULT (0)"),
+                    new ColumnaEstructuraDefinicion("RFC", "varchar(13) NOT NULL DEFAULT ('')", "varchar(13) NOT NULL", 13),
+                    new ColumnaEstructuraDefinicion("Template", "varbinary(max) NOT NULL DEFAULT (0x)"),
+                    new ColumnaEstructuraDefinicion("Fecha_Alta", "varchar(30) NOT NULL DEFAULT ('')", "varchar(30) NOT NULL", 30),
+                    new ColumnaEstructuraDefinicion("Baja", "varchar(1) NOT NULL DEFAULT ('')", "varchar(1) NOT NULL", 1)
+                })
+        };
+
+        public async Task<(bool Success, string Message, EjecutarEstructuraResponseDto? Data)> EjecutarEstructuraAsync(string id)
+        {
+            var servidor = ObtenerResumen(id);
+            if (servidor == null)
+            {
+                return (false, "El servidor seleccionado no existe.", null);
+            }
+
+            string connectionString = ConstruirConnectionString(servidor.Id, timeoutSegundos: 15, ambito: servidor.Ambito);
+            var respuesta = new EjecutarEstructuraResponseDto
+            {
+                ServidorId = servidor.Id,
+                ServidorNombre = servidor.Nombre,
+                BaseDatos = servidor.BaseDatos
+            };
+
+            try
+            {
+                using var conn = new SqlConnection(connectionString);
+                await conn.OpenAsync();
+
+                var columnasExistentes = await ObtenerColumnasExistentesAsync(conn);
+                int tablasCreadas = 0;
+                int columnasAgregadas = 0;
+                int columnasActualizadas = 0;
+
+                foreach (var tablaDef in TablasEstructuraRequeridas)
+                {
+                    if (tablaDef.Columnas.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    const string queryExisteTabla = "SELECT CASE WHEN OBJECT_ID(@NombreTabla, 'U') IS NOT NULL THEN 1 ELSE 0 END";
+                    using var cmdExisteTabla = new SqlCommand(queryExisteTabla, conn);
+                    cmdExisteTabla.Parameters.AddWithValue("@NombreTabla", $"dbo.{tablaDef.Nombre}");
+                    bool tablaYaExiste = Convert.ToInt32(await cmdExisteTabla.ExecuteScalarAsync()) == 1;
+
+                    if (!tablaYaExiste)
+                    {
+                        var primeraCol = tablaDef.Columnas[0];
+                        string sqlCreate = $"CREATE TABLE dbo.[{tablaDef.Nombre}] ([{primeraCol.Nombre}] {primeraCol.DefinicionAlterSql});";
+                        using (var cmdCreate = new SqlCommand(sqlCreate, conn) { CommandTimeout = 60 })
+                        {
+                            await cmdCreate.ExecuteNonQueryAsync();
+                        }
+
+                        for (int i = 1; i < tablaDef.Columnas.Length; i++)
+                        {
+                            var col = tablaDef.Columnas[i];
+                            string sqlAdd = $"ALTER TABLE dbo.[{tablaDef.Nombre}] ADD [{col.Nombre}] {col.DefinicionAlterSql};";
+                            using var cmdAdd = new SqlCommand(sqlAdd, conn) { CommandTimeout = 60 };
+                            await cmdAdd.ExecuteNonQueryAsync();
+                        }
+
+                        tablasCreadas++;
+                        respuesta.Resultados.Add(new EstructuraTablaResultadoDto
+                        {
+                            Tabla = tablaDef.Nombre,
+                            Estado = "Creada",
+                            Mensaje = $"Tabla {tablaDef.Nombre} creada con ÉXITO en '{servidor.BaseDatos}' ({tablaDef.Columnas.Length} columnas)."
+                        });
+                        continue;
+                    }
+
+                    int agregadasTabla = 0;
+                    int actualizadasTabla = 0;
+
+                    foreach (var col in tablaDef.Columnas)
+                    {
+                        var key = (Tabla: tablaDef.Nombre, Columna: col.Nombre);
+                        if (!columnasExistentes.TryGetValue(key, out int? maxLenActual))
+                        {
+                            string sqlAdd = $"ALTER TABLE dbo.[{tablaDef.Nombre}] ADD [{col.Nombre}] {col.DefinicionAlterSql};";
+                            using var cmdAdd = new SqlCommand(sqlAdd, conn) { CommandTimeout = 60 };
+                            await cmdAdd.ExecuteNonQueryAsync();
+
+                            columnasExistentes[key] = col.LongitudMaximaEsperada;
+                            columnasAgregadas++;
+                            agregadasTabla++;
+                            respuesta.Resultados.Add(new EstructuraTablaResultadoDto
+                            {
+                                Tabla = $"{tablaDef.Nombre}.{col.Nombre}",
+                                Estado = "Col. agregada",
+                                Mensaje = $"Columna '{col.Nombre}' agregada con ÉXITO a '{tablaDef.Nombre}'."
+                            });
+                        }
+                        else if (col.LongitudMaximaEsperada.HasValue &&
+                                 !string.IsNullOrWhiteSpace(col.DefinicionAlterLongitudSql) &&
+                                 maxLenActual.HasValue &&
+                                 maxLenActual.Value > 0 &&
+                                 col.LongitudMaximaEsperada.Value > maxLenActual.Value)
+                        {
+                            string sqlAlter = $"ALTER TABLE dbo.[{tablaDef.Nombre}] ALTER COLUMN [{col.Nombre}] {col.DefinicionAlterLongitudSql};";
+                            using var cmdAlter = new SqlCommand(sqlAlter, conn) { CommandTimeout = 60 };
+                            await cmdAlter.ExecuteNonQueryAsync();
+
+                            columnasExistentes[key] = col.LongitudMaximaEsperada;
+                            columnasActualizadas++;
+                            actualizadasTabla++;
+                            respuesta.Resultados.Add(new EstructuraTablaResultadoDto
+                            {
+                                Tabla = $"{tablaDef.Nombre}.{col.Nombre}",
+                                Estado = "Col. ampliada",
+                                Mensaje = $"Columna '{col.Nombre}' ampliada de {maxLenActual.Value} a {col.LongitudMaximaEsperada.Value} en '{tablaDef.Nombre}'."
+                            });
+                        }
+                    }
+
+                    if (agregadasTabla == 0 && actualizadasTabla == 0)
+                    {
+                        respuesta.Resultados.Add(new EstructuraTablaResultadoDto
+                        {
+                            Tabla = tablaDef.Nombre,
+                            Estado = "Ya existe",
+                            Mensaje = $"La tabla {tablaDef.Nombre} y sus {tablaDef.Columnas.Length} columnas ya existen en '{servidor.BaseDatos}'."
+                        });
+                    }
+                }
+
+                string resumen;
+                if (tablasCreadas > 0 || columnasAgregadas > 0 || columnasActualizadas > 0)
+                {
+                    var partes = new List<string>();
+                    if (tablasCreadas > 0) partes.Add($"{tablasCreadas} tabla(s) creada(s)");
+                    if (columnasAgregadas > 0) partes.Add($"{columnasAgregadas} columna(s) agregada(s)");
+                    if (columnasActualizadas > 0) partes.Add($"{columnasActualizadas} columna(s) ampliada(s)");
+                    resumen = $"ÉXITO en '{servidor.BaseDatos}': {string.Join(", ", partes)}.";
+                }
+                else
+                {
+                    resumen = $"La estructura ya estaba actualizada en '{servidor.BaseDatos}' (sin cambios pendientes).";
+                }
+
+                return (true, resumen, respuesta);
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error al ejecutar estructura en '{servidor.Nombre}': {ex.Message}", null);
+            }
+        }
+
+        private static async Task<Dictionary<(string Tabla, string Columna), int?>> ObtenerColumnasExistentesAsync(SqlConnection conn)
+        {
+            const string sqlColumnas = @"
+                SELECT TABLE_NAME, COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = 'dbo';";
+
+            var mapa = new Dictionary<(string Tabla, string Columna), int?>(TablaColumnaComparer.Instance);
+            using var cmd = new SqlCommand(sqlColumnas, conn);
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                string tabla = reader.GetString(0);
+                string columna = reader.GetString(1);
+                int? maxLen = reader.IsDBNull(2) ? null : reader.GetInt32(2);
+                mapa[(tabla, columna)] = maxLen;
+            }
+
+            return mapa;
+        }
+
+        private sealed class TablaColumnaComparer : IEqualityComparer<(string Tabla, string Columna)>
+        {
+            public static readonly TablaColumnaComparer Instance = new();
+
+            public bool Equals((string Tabla, string Columna) x, (string Tabla, string Columna) y) =>
+                string.Equals(x.Tabla, y.Tabla, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.Columna, y.Columna, StringComparison.OrdinalIgnoreCase);
+
+            public int GetHashCode((string Tabla, string Columna) obj) =>
+                HashCode.Combine(
+                    StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Tabla),
+                    StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Columna));
         }
 
         private async Task<ProbarServidorResponseDto> EjecutarPruebaSqlAsync(string connectionString)

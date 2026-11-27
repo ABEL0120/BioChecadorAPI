@@ -141,4 +141,19 @@ namespace BioChecadorAPI.DTOs
         public string? BaseDatosDetectada { get; set; }
         public string? ServidorVersion { get; set; }
     }
+
+    public class EstructuraTablaResultadoDto
+    {
+        public string Tabla { get; set; } = string.Empty;
+        public string Estado { get; set; } = string.Empty;
+        public string Mensaje { get; set; } = string.Empty;
+    }
+
+    public class EjecutarEstructuraResponseDto
+    {
+        public string ServidorId { get; set; } = string.Empty;
+        public string ServidorNombre { get; set; } = string.Empty;
+        public string BaseDatos { get; set; } = string.Empty;
+        public List<EstructuraTablaResultadoDto> Resultados { get; set; } = new();
+    }
 }
